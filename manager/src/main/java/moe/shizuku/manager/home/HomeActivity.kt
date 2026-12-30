@@ -2,6 +2,8 @@ package moe.shizuku.manager.home
 
 import android.content.DialogInterface
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Process
 import android.text.method.LinkMovementMethod
@@ -9,6 +11,7 @@ import android.util.TypedValue
 import android.view.LayoutInflater
 import android.view.Menu
 import android.view.MenuItem
+import androidx.activity.result.contract.ActivityResultContracts
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import moe.shizuku.manager.R
 import moe.shizuku.manager.ShizukuSettings
@@ -41,6 +44,26 @@ abstract class HomeActivity : AppBarActivity() {
     private val homeModel by viewModels { HomeViewModel() }
     private val appsModel by appsViewModel()
     private val adapter by unsafeLazy { HomeAdapter(homeModel, appsModel) }
+
+    private var afterLocalNetworkRequest: (() -> Unit)? = null
+
+    private val localNetworkRequest =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+            afterLocalNetworkRequest?.also { afterLocalNetworkRequest = null }?.invoke()
+        }
+
+    fun withLocalNetworkPermission(action: () -> Unit) {
+        if (Build.VERSION.SDK_INT < 37 || checkSelfPermission(ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED) {
+            action()
+            return
+        }
+        afterLocalNetworkRequest = action
+        localNetworkRequest.launch(ACCESS_LOCAL_NETWORK)
+    }
+
+    companion object {
+        private const val ACCESS_LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
