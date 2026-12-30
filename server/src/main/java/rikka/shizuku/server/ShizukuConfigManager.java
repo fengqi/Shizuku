@@ -24,10 +24,10 @@ import java.util.List;
 import java.util.Set;
 
 import kotlin.collections.ArraysKt;
+import moe.shizuku.common.util.Android17Compat;
 import rikka.hidden.compat.PackageManagerApis;
-import rikka.hidden.compat.PermissionManagerApis;
-import rikka.hidden.compat.UserManagerApis;
 import rikka.shizuku.server.ktx.HandlerKt;
+import rikka.shizuku.server.util.UserHandleCompat;
 
 public class ShizukuConfigManager extends ConfigManager {
 
@@ -148,8 +148,8 @@ public class ShizukuConfigManager extends ConfigManager {
             }
         }
 
-        for (int userId : UserManagerApis.getUserIdsNoThrow()) {
-            for (PackageInfo pi : PackageManagerApis.getInstalledPackagesNoThrow(PackageManager.GET_PERMISSIONS, userId)) {
+        for (int userId : Android17Compat.getUserIdsNoThrow()) {
+            for (PackageInfo pi : Android17Compat.getInstalledPackagesNoThrow(PackageManager.GET_PERMISSIONS, userId)) {
                 if (pi == null
                         || pi.applicationInfo == null
                         || pi.requestedPermissions == null
@@ -160,7 +160,7 @@ public class ShizukuConfigManager extends ConfigManager {
                 int uid = pi.applicationInfo.uid;
                 boolean allowed;
                 try {
-                    allowed = PermissionManagerApis.checkPermission(PERMISSION, uid) == PackageManager.PERMISSION_GRANTED;
+                    allowed = Android17Compat.checkPermission(PERMISSION, uid) == PackageManager.PERMISSION_GRANTED;
                 } catch (Throwable e) {
                     LOGGER.w("checkPermission");
                     continue;
@@ -168,8 +168,24 @@ public class ShizukuConfigManager extends ConfigManager {
 
                 List<String> packages = new ArrayList<>();
                 packages.add(pi.packageName);
+                ShizukuConfig.PackageEntry recorded = findLocked(uid);
 
-                updateLocked(uid, packages, ConfigManager.MASK_PERMISSION, allowed ? ConfigManager.FLAG_ALLOWED : 0);
+                if (!allowed) {
+                    // Do not let a missing runtime grant overwrite an existing approval in shizuku.json.
+                    if (recorded != null && recorded.isAllowed()) {
+                        Android17Compat.grantRuntimePermissionNoThrow(
+                                pi.packageName, PERMISSION, UserHandleCompat.getUserId(uid));
+                    }
+                    continue;
+                }
+
+                if (recorded != null && !recorded.isAllowed()) {
+                    Android17Compat.revokeRuntimePermissionNoThrow(
+                            pi.packageName, PERMISSION, UserHandleCompat.getUserId(uid));
+                    continue;
+                }
+
+                updateLocked(uid, packages, ConfigManager.MASK_PERMISSION, ConfigManager.FLAG_ALLOWED);
                 changed = true;
             }
         }

@@ -9,9 +9,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
+import moe.shizuku.common.util.Android17Compat;
 import moe.shizuku.starter.ServiceStarter;
-import rikka.hidden.compat.PackageManagerApis;
-import rikka.hidden.compat.UserManagerApis;
 import rikka.shizuku.server.util.UserHandleCompat;
 
 public class ShizukuUserServiceManager extends UserServiceManager {
@@ -39,6 +38,19 @@ public class ShizukuUserServiceManager extends UserServiceManager {
     }
 
     @Override
+    public PackageInfo ensureCallingPackageForUserService(String packageName, int appId, int userId) {
+        PackageInfo packageInfo = Android17Compat.getPackageInfo(
+                packageName, 0x00002000 /* PackageManager.MATCH_UNINSTALLED_PACKAGES */, userId);
+        if (packageInfo == null || packageInfo.applicationInfo == null) {
+            throw new SecurityException("unable to find package " + packageName);
+        }
+        if (UserHandleCompat.getAppId(packageInfo.applicationInfo.uid) != appId) {
+            throw new SecurityException("package " + packageName + " is not owned by " + appId);
+        }
+        return packageInfo;
+    }
+
+    @Override
     public void onUserServiceRecordCreated(UserServiceRecord record, PackageInfo packageInfo) {
         super.onUserServiceRecordCreated(record, packageInfo);
 
@@ -48,8 +60,8 @@ public class ShizukuUserServiceManager extends UserServiceManager {
             public void onApkChanged() {
                 String newSourceDir = null;
 
-                for (int userId : UserManagerApis.getUserIdsNoThrow()) {
-                    PackageInfo pi = PackageManagerApis.getPackageInfoNoThrow(packageName, 0, userId);
+                for (int userId : Android17Compat.getUserIdsNoThrow()) {
+                    PackageInfo pi = Android17Compat.getPackageInfo(packageName, 0, userId);
                     if (pi != null && pi.applicationInfo != null && pi.applicationInfo.sourceDir != null) {
                         newSourceDir = pi.applicationInfo.sourceDir;
                         break;
