@@ -1,21 +1,33 @@
 package moe.shizuku.starter;
 
+import android.app.ActivityThread;
+import android.app.Application;
+import android.app.Instrumentation;
+import android.content.Context;
+import android.content.ContextHidden;
 import android.content.IContentProvider;
-import android.os.Binder;
+import android.ddm.DdmHandleAppName;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.UserHandle;
+import android.os.UserHandleHidden;
 import android.util.Log;
 import android.util.Pair;
 
+import androidx.annotation.Nullable;
+
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.Locale;
 
+import dev.rikka.tools.refine.Refine;
 import moe.shizuku.api.BinderContainer;
 import moe.shizuku.starter.util.IContentProviderCompat;
 import rikka.hidden.compat.ActivityManagerApis;
 import rikka.shizuku.ShizukuApiConstants;
-import rikka.shizuku.server.UserService;
 
 public class ServiceStarter {
 
@@ -66,8 +78,7 @@ public class ServiceStarter {
         IBinder service;
         String token;
 
-        UserService.setTag(TAG);
-        Pair<IBinder, String> result = UserService.create(args);
+        Pair<IBinder, String> result = createUserService(args);
 
         if (result == null) {
             System.exit(1);
@@ -85,6 +96,92 @@ public class ServiceStarter {
         System.exit(0);
 
         Log.i(TAG, "service exited");
+    }
+
+    /**
+     * Instantiates the user service in this helper process.
+     *
+     * On Android 17 (SDK 37) and some OEM ROMs, {@code LoadedApk.makeApplication(true, null)}
+     * throws a {@link NullPointerException} inside {@code makeApplicationInner} on the synthetic
+     * {@code LoadedApk}. Fall back to the package {@link Context} and its {@link ClassLoader}
+     * when {@code makeApplication} fails so user services still start.
+     */
+    @Nullable
+    private static Pair<IBinder, String> createUserService(String[] args) {
+        String name = null;
+        String token = null;
+        String pkg = null;
+        String cls = null;
+        int uid = -1;
+
+        for (String arg : args) {
+            if (arg.startsWith("--debug-name=")) {
+                name = arg.substring(13);
+            } else if (arg.startsWith("--token=")) {
+                token = arg.substring(8);
+            } else if (arg.startsWith("--package=")) {
+                pkg = arg.substring(10);
+            } else if (arg.startsWith("--class=")) {
+                cls = arg.substring(8);
+            } else if (arg.startsWith("--uid=")) {
+                uid = Integer.parseInt(arg.substring(6));
+            }
+        }
+
+        int userId = uid / 100000;
+        Log.i(TAG, String.format("starting service %s/%s...", pkg, cls));
+
+        try {
+            ActivityThread activityThread = ActivityThread.systemMain();
+            Context systemContext = activityThread.getSystemContext();
+
+            DdmHandleAppName.setAppName(name != null ? name : pkg + ":user_service", userId);
+
+            //noinspection InstantiationOfUtilityClass
+            UserHandle userHandle = Refine.unsafeCast(
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                            ? UserHandleHidden.of(userId)
+                            : new UserHandleHidden(userId));
+            Context packageContext = Refine.<ContextHidden>unsafeCast(systemContext).createPackageContextAsUser(
+                    pkg, Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY, userHandle);
+
+            Context serviceContext = packageContext;
+            try {
+                Field mPackageInfo = packageContext.getClass().getDeclaredField("mPackageInfo");
+                mPackageInfo.setAccessible(true);
+                Object loadedApk = mPackageInfo.get(packageContext);
+                Method makeApplication = loadedApk.getClass().getDeclaredMethod(
+                        "makeApplication", boolean.class, Instrumentation.class);
+                Application application = (Application) makeApplication.invoke(loadedApk, true, null);
+                if (application != null) {
+                    Field mInitialApplication = activityThread.getClass().getDeclaredField("mInitialApplication");
+                    mInitialApplication.setAccessible(true);
+                    mInitialApplication.set(activityThread, application);
+                    serviceContext = application;
+                }
+            } catch (Throwable tr) {
+                Log.w(TAG, "makeApplication failed for " + pkg + ", falling back to package context", tr);
+            }
+
+            ClassLoader classLoader = serviceContext.getClassLoader();
+            Class<?> serviceClass = classLoader.loadClass(cls);
+            Constructor<?> constructorWithContext = null;
+            try {
+                constructorWithContext = serviceClass.getConstructor(Context.class);
+            } catch (NoSuchMethodException | SecurityException ignored) {
+            }
+
+            IBinder service;
+            if (constructorWithContext != null) {
+                service = (IBinder) constructorWithContext.newInstance(serviceContext);
+            } else {
+                service = (IBinder) serviceClass.getDeclaredConstructor().newInstance();
+            }
+            return new Pair<>(service, token);
+        } catch (Throwable tr) {
+            Log.w(TAG, String.format("unable to start service %s/%s...", pkg, cls), tr);
+            return null;
+        }
     }
 
     private static boolean sendBinder(IBinder binder, String token) {
